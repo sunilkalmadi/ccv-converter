@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<!--
+  Web version of the CCV converter. It runs the SAME Python files as the command line
+  (ccv_data.py, style_reviewer.py, enrich.py, render_docx.py, render_pdf.py and the two templates) inside the browser with
+  Pyodide, so the web and command-line outputs always match. The XML never leaves the
+  user's computer: there is no server, only static files.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CCV Converter</title>
+<style>
+  :root { --accent: #007b7b; --bg: #ffffff; --fg: #1d2327; --muted: #5b6770; --line: #d5dde2; --panel: #f4f7f8; }
+  @media (prefers-color-scheme: dark) {
+    :root { --accent: #3fc1c1; --bg: #15191c; --fg: #e6ecef; --muted: #9aa8b1; --line: #2e383e; --panel: #1d2327; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 960px; margin: 0 auto; padding: 32px 16px 48px; }
+  h1 { margin: 0 0 4px; font-size: 1.6rem; color: var(--accent); }
+  .lead { margin: 0 0 24px; color: var(--muted); }
+  .drop { display: block; border: 2px dashed var(--line); border-radius: 10px; padding: 28px 16px; text-align: center;
+          background: var(--panel); cursor: pointer; transition: border-color .15s; }
+  .drop:hover, .drop.over { border-color: var(--accent); }
+  .drop input { display: none; }
+  .drop strong { color: var(--accent); }
+  .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 16px 0; }
+  select { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line);
+           background: var(--bg); color: var(--fg); max-width: 100%; }
+  button { font: inherit; padding: 9px 16px; border-radius: 8px; border: 1px solid var(--accent); cursor: pointer;
+           background: var(--accent); color: #fff; }
+  button.secondary { background: transparent; color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  #status { margin: 12px 0; color: var(--muted); }
+  #status.error { color: #c0392b; }
+  .hint { font-size: .9rem; color: var(--muted); margin: 0; }
+  .extra { border: 1px solid var(--line); border-radius: 8px; padding: 4px 14px; margin: 0 0 16px; }
+  .extra .row { margin: 10px 0; }
+  .extra label.pick { cursor: pointer; color: var(--accent); text-decoration: underline; }
+  .extra input[type=file] { display: none; }
+  details { margin: 12px 0; }
+  pre { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; overflow-x: auto; font-size: .85rem; }
+  iframe { width: 100%; height: 75vh; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+  footer { margin-top: 32px; font-size: .85rem; color: var(--muted); }
+  a { color: var(--accent); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>CCV → compact CV</h1>
+  <p class="lead">Turns a Canadian Common CV <b>XML export</b> into a compact PDF and an editable Word file.
+    Your file is processed inside this browser tab. It is <b>never uploaded</b>.</p>
+
+  <label class="drop" id="drop">
+    <input type="file" id="file" accept=".xml,text/xml,application/xml">
+    <strong>Choose your CCV XML file</strong> or drop it here
+  </label>
+  <div class="row">
+    <label for="style">Style</label>
+    <select id="style">
+      <option value="classic">Classic: compact, every field</option>
+      <option value="reviewer">Reviewer: organized for grant panels and committees</option>
+      <option value="enriched">Reviewer + trainee co-authors and Google Scholar citations</option>
+    </select>
+    <button type="button" class="secondary" id="demo" disabled>Try a made-up example</button>
+  </div>
+
+  <div class="extra" id="extra" hidden>
+    <p class="hint">Trainee co-authors are found automatically from your Supervision list and marked *.
+      Both files below are optional.</p>
+    <div class="row">
+      <label class="pick" for="scholar">Add your Google Scholar page</label>
+      <input type="file" id="scholar" accept=".html,.htm,text/html">
+      <span class="hint" id="scholarName">none: badges only from terms typed in the CCV</span>
+    </div>
+    <p class="hint">Open your Scholar profile, click <b>Show more</b> until every paper is listed,
+      then save the page (<b>Ctrl+S</b> / <b>Cmd+S</b>) and choose that .html file here.</p>
+    <div class="row">
+      <label class="pick" for="corrections">Add a trainee corrections file</label>
+      <input type="file" id="corrections" accept=".txt,text/plain">
+      <span class="hint" id="correctionsName">none</span>
+    </div>
+    <p class="hint">A .txt file with lines such as <code>Jane Doe = Janet Doe</code>,
+      <code>not J9: J Roe</code> or <code>never: Alex Sample</code>.</p>
+  </div>
+
+  <p id="status">Loading the converter… (the first visit takes 10–20 seconds)</p>
+
+  <div id="results" hidden>
+    <div class="row">
+      <button type="button" id="docx">Download Word (.docx)</button>
+      <button type="button" id="pdf">Save as PDF…</button>
+      <button type="button" class="secondary" id="reports" hidden>Download match reports (.csv)</button>
+    </div>
+    <p class="hint">PDF: in the print window choose <b>Save as PDF</b>, and turn off <b>Headers and footers</b>.</p>
+    <details id="countsBox">
+      <summary>Check the counts (supervision and publications)</summary>
+      <pre id="summary"></pre>
+    </details>
+    <iframe id="preview" title="CV preview"></iframe>
+  </div>
+
+  <footer>
+    Word edits are not kept if you convert again; fix permanent errors in the CCV itself.
+  </footer>
+</main>
+
+<script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js"></script>
+<script>
+  // Files copied into the in-browser Python, relative to this page.
+  const CODE_FILES = ['ccv_config.py', 'ccv_data.py', 'style_reviewer.py', 'render_pdf.py',
+                      'render_docx.py', 'enrich.py', 'cv_tmpl.html', 'cv_tmpl_reviewer.html'];
+  const DEMO_FILE = 'tests/fixtures/synthetic_ccv.xml';
+  const STYLE_SUFFIX = { classic: '', reviewer: '-reviewer', enriched: '-reviewer-enriched' };  // as the command line
+
+  const $ = (id) => document.getElementById(id);
+  let py = null, stem = 'cv', docxBytes = null, last = null, reports = [];
+  let scholar = null, corrections = null;    // optional files for the enriched style
+
+  function status(text, isError) {
+    $('status').textContent = text;
+    $('status').className = isError ? 'error' : '';
+  }
+
+  async function boot() {
+    py = await loadPyodide();
+    await py.loadPackage(['lxml', 'jinja2', 'micropip']);
+    await py.pyimport('micropip').install('python-docx==1.2.0');   // pinned: tested version
+    py.FS.mkdirTree('/app');
+    for (const name of CODE_FILES) {
+      const res = await fetch(name, { cache: 'no-cache' });
+      if (!res.ok) throw new Error('Could not load ' + name);
+      py.FS.writeFile('/app/' + name, await res.text());
+    }
+    py.runPython("import sys; sys.path.insert(0, '/app')");
+    $('demo').disabled = false;
+    status('Ready. Choose your CCV XML file.');
+  }
+
+  async function convert(bytes, fileName) {
+    if (!py) { status('Still loading the converter. Try again in a few seconds.'); return; }
+    status('Converting ' + fileName + '…');
+    last = { bytes, fileName };
+    const style = $('style').value;
+    stem = (fileName.replace(/\.[^.]+$/, '') || 'cv') + STYLE_SUFFIX[style];
+    await new Promise((r) => setTimeout(r, 50));   // let the browser show the message first
+    try {
+      py.FS.writeFile('/tmp/input.xml', bytes);
+      py.globals.set('STYLE', style);
+      py.globals.set('SCHOLAR', scholar && style === 'enriched' ? '/tmp/scholar.html' : null);
+      py.globals.set('SAVED', scholar ? scholar.saved : '');
+      py.globals.set('CORRECTIONS', corrections && style === 'enriched' ? '/tmp/corrections.txt' : null);
+      if (scholar) py.FS.writeFile('/tmp/scholar.html', scholar.bytes);
+      if (corrections) py.FS.writeFile('/tmp/corrections.txt', corrections.bytes);
+      const result = JSON.parse(py.runPython(`
+import json, ccv_data, style_reviewer, render_pdf, render_docx
+sections = ccv_data.parse_xml('/tmp/input.xml')
+data, extra, reports = sections, [], []
+if STYLE == 'enriched':
+    import enrich
+    data, trainees, cites, extra = enrich.enrich(sections, CORRECTIONS, SCHOLAR, SAVED)
+    enrich.write_report(trainees, '/tmp/trainees.csv', enrich.TRAINEE_COLUMNS)
+    reports = ['trainees']
+    if cites is not None:
+        enrich.write_report(cites, '/tmp/scholar.csv')
+        reports.append('scholar')
+cv = ccv_data.build_cv(sections) if STYLE == 'classic' else style_reviewer.build_reviewer_cv(data)
+render_docx.write_docx(cv, '/tmp/output.docx')
+note = '' if STYLE == 'classic' else style_reviewer.ended_awards_warning(sections)
+summary = chr(10).join(extra + ['', '']) if extra else ''
+summary += ccv_data.summary(ccv_data.build_cv(sections))
+json.dumps({'html': render_pdf.render_html(cv), 'reports': reports,
+            'summary': summary + (chr(10) * 2 + note if note else '')})
+`));
+      docxBytes = py.FS.readFile('/tmp/output.docx');
+      reports = result.reports.map((name) => ({ name, bytes: py.FS.readFile('/tmp/' + name + '.csv') }));
+      $('reports').hidden = !reports.length;
+      $('countsBox').open = style === 'enriched';
+      $('summary').textContent = result.summary;
+      $('preview').srcdoc = result.html;
+      $('results').hidden = false;
+      status('Done: ' + fileName + '. Preview below.');
+    } catch (err) {
+      console.error(err);
+      $('results').hidden = true;
+      const reason = String(err.message || err).trim().split('\n').pop()
+        .replace(/^[\w.]*(Error|Exception): /, '');
+      status('Could not convert ' + fileName + ': ' + reason, true);
+    }
+  }
+
+  async function convertFile(file) {
+    if (file) convert(new Uint8Array(await file.arrayBuffer()), file.name);
+  }
+
+  function showExtra() { $('extra').hidden = $('style').value !== 'enriched'; }
+
+  $('style').addEventListener('change', () => {       // re-convert the current file in the new style
+    showExtra();
+    if (last) convert(last.bytes, last.fileName);
+  });
+
+  // Optional files for the enriched style: kept in memory (never uploaded); re-convert on change.
+  async function pickExtra(input, label) {
+    const file = input.files[0];
+    input.value = '';
+    if (!file) return null;
+    $(label).textContent = file.name;
+    return { bytes: new Uint8Array(await file.arrayBuffer()), name: file.name,
+             saved: new Date(file.lastModified).toLocaleDateString('en-CA') };   // YYYY-MM-DD, local
+  }
+  $('scholar').addEventListener('change', async (e) => {
+    scholar = await pickExtra(e.target, 'scholarName');
+    if (last) convert(last.bytes, last.fileName);
+  });
+  $('corrections').addEventListener('change', async (e) => {
+    corrections = await pickExtra(e.target, 'correctionsName');
+    if (last) convert(last.bytes, last.fileName);
+  });
+
+  $('file').addEventListener('change', (e) => {
+    convertFile(e.target.files[0]);
+    e.target.value = '';      // so choosing the same (re-exported) file again converts it again
+  });
+  const drop = $('drop');
+  drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', (e) => {
+    e.preventDefault(); drop.classList.remove('over');
+    convertFile(e.dataTransfer.files[0]);
+  });
+
+  $('demo').addEventListener('click', async () => {
+    const res = await fetch(DEMO_FILE);
+    convert(new Uint8Array(await res.arrayBuffer()), 'example_cv.xml');
+  });
+
+  function download(bytes, name, type) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([bytes], { type }));
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  }
+
+  $('docx').addEventListener('click', () => download(docxBytes, stem + '.docx',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document'));
+
+  $('reports').addEventListener('click', () => {       // one CSV per check, open in Excel
+    reports.forEach((r, i) => setTimeout(
+      () => download(r.bytes, stem + '-' + r.name + '.csv', 'text/csv'), i * 400));
+  });
+
+  // Print the CV from its own window: behaves the same in Safari, Chrome, Edge and Firefox,
+  // and the window title becomes the suggested PDF file name.
+  $('pdf').addEventListener('click', () => {
+    const win = window.open('', '_blank');
+    if (!win) {
+      status('Your browser blocked the print window. Allow pop-ups for this page and try again.', true);
+      return;
+    }
+    win.document.open();
+    win.document.write($('preview').srcdoc);
+    win.document.close();
+    win.document.title = stem;
+    setTimeout(() => { win.focus(); win.print(); }, 300);
+  });
+
+  showExtra();
+  boot().catch((err) => {
+    console.error(err);
+    status('The converter could not load (' + err.message + '). Check your internet connection and reload.', true);
+  });
+</script>
+</body>
+</html>
